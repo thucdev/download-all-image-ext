@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Get All Images",
-  "version": "1.0.0",
-  "description": "Collect images from the current page and download them in one click. Upgrades Shopee product photos to full size and saves a JPG ZIP for ad editing.",
+  "version": "1.1.0",
+  "description": "Collect images and videos from the current page and download them in one ZIP. Upgrades Shopee product photos to full size and saves photos plus MP4 videos for ad editing.",
   "minimum_chrome_version": "116",
   "permissions": ["activeTab", "scripting", "downloads"],
+  "host_permissions": ["http://*/*", "https://*/*"],
   "action": {
     "default_title": "Get all images on this page",
     "default_popup": "popup/popup.html",

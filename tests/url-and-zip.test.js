@@ -72,7 +72,19 @@ const parsed = GAI.parsePdpPayload({
       },
       product_images: {
         images: [{ image_id: "vn-11134207-81ztc-ffffffffffff" }]
-      }
+      },
+      video_info_list: [
+        {
+          video_id: "abc123def456",
+          thumb_url: "vn-11134207-81ztc-vvvvvvvvvvvvvv",
+          duration: 15000,
+          formats: [
+            { defn: "V480P", url: "https://down-tx-sg.vod.susercontent.com/c/low.mp4", width: 480, height: 854 },
+            { defn: "V720P", url: "https://down-tx-sg.vod.susercontent.com/c/high.mp4", width: 720, height: 1280 },
+            { defn: "HLS", url: "https://down-tx-sg.vod.susercontent.com/c/stream.m3u8", width: 1080, height: 1920 }
+          ]
+        }
+      ]
     }
   }
 });
@@ -90,6 +102,11 @@ assert.equal(
   parsed.description.join(","),
   ["vn-11134207-81ztc-dddddddddddddd", "vn-11134207-81ztc-eeeeeeeeeeeeee"].join(",")
 );
+assert.equal(parsed.videos.length, 1);
+assert.equal(parsed.videos[0].url, "https://down-tx-sg.vod.susercontent.com/c/high.mp4");
+assert.equal(parsed.videos[0].width, 720);
+assert.equal(parsed.videos[0].poster, "vn-11134207-81ztc-vvvvvvvvvvvvvv");
+assert.equal(parsed.videos[0].duration, 15000);
 
 const png = Uint8Array.from([
   137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,

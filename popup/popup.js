@@ -1,15 +1,17 @@
 const GROUP_LABELS = {
   gallery: "Product photos",
+  video: "Videos",
   variation: "Variations",
   description: "Description",
   page: "Page images",
   other: "Other"
 };
 
-const GROUP_RANK = { gallery: 0, variation: 1, description: 2, page: 3, other: 4 };
+const GROUP_RANK = { gallery: 0, video: 1, variation: 2, description: 3, page: 4, other: 5 };
 
 const state = {
   tabId: null,
+  pageUrl: "",
   title: "images",
   images: [],
   selected: new Set(),
@@ -24,6 +26,7 @@ const els = {
   list: document.querySelector("#list"),
   footer: document.querySelector("#footer"),
   showSmall: document.querySelector("#show-small"),
+  includeVideos: document.querySelector("#include-videos"),
   convertWebp: document.querySelector("#convert-webp"),
   downloadZip: document.querySelector("#download-zip"),
   downloadFiles: document.querySelector("#download-files"),
@@ -48,6 +51,7 @@ document.querySelector("#select-none").addEventListener("click", () => {
 
 document.querySelector("#rescan").addEventListener("click", () => scan("force"));
 els.showSmall.addEventListener("change", render);
+els.includeVideos.addEventListener("change", render);
 els.downloadZip.addEventListener("click", () => downloadZip());
 els.downloadFiles.addEventListener("click", () => saveSeparately(chosenImages()));
 els.copyLinks.addEventListener("click", copyLinks);
@@ -66,14 +70,18 @@ function setStatus(text) {
 }
 
 function isSmall(image) {
+  if (image.kind === "video") return false;
   if (image.group === "gallery" || image.group === "variation" || image.group === "description") return false;
   const maxSide = Math.max(image.width || 0, image.height || 0);
   return maxSide > 0 && maxSide < 160;
 }
 
 function visibleImages() {
-  if (els.showSmall.checked) return state.images;
-  return state.images.filter((image) => !isSmall(image));
+  return state.images.filter((image) => {
+    if (image.kind === "video" && !els.includeVideos.checked) return false;
+    if (!els.showSmall.checked && isSmall(image)) return false;
+    return true;
+  });
 }
 
 function chosenImages() {
@@ -82,6 +90,7 @@ function chosenImages() {
 }
 
 function defaultOn(image) {
+  if (image.kind === "video") return true;
   if (image.group === "gallery" || image.group === "variation" || image.group === "description") return true;
   const maxSide = Math.max(image.width || 0, image.height || 0);
   return image.group === "page" && maxSide >= 160;
@@ -113,7 +122,7 @@ function updateActions() {
 function render() {
   const visible = visibleImages();
   if (!state.images.length) {
-    els.list.innerHTML = '<p class="empty">No images found. Open a product page and scan again after the photos load.</p>';
+    els.list.innerHTML = '<p class="empty">No images or videos found. Open a product page and scan again after the media loads.</p>';
     updateActions();
     return;
   }
@@ -130,14 +139,23 @@ function render() {
       const cards = images
         .map((image) => {
           const checked = state.selected.has(image.key);
-          const size = String(image.key).startsWith("shopee:")
-            ? "full size"
-            : image.width && image.height
-              ? `${image.width}×${image.height}`
-              : "size unknown";
+          const size = image.kind === "video"
+            ? image.label || "Video"
+            : String(image.key).startsWith("shopee:")
+              ? "full size"
+              : image.width && image.height
+                ? `${image.width}×${image.height}`
+                : "size unknown";
+          const media = image.kind === "video"
+            ? image.poster
+              ? `<img src="${esc(image.poster)}" alt="${esc(image.alt || "Video")}" />`
+              : `<video muted preload="metadata" src="${esc(image.url)}"></video>`
+            : `<img src="${esc(image.url)}" alt="${esc(image.alt || "Image")}" />`;
+          const badge = image.kind === "video" ? `<span class="badge">MP4</span>` : "";
           return `<label class="card${checked ? "" : " off"}">
             <input type="checkbox" data-key="${esc(image.key)}" ${checked ? "checked" : ""} />
-            <img src="${esc(image.url)}" alt="${esc(image.alt || "Image")}" />
+            ${media}
+            ${badge}
             <span class="meta">${esc(size)}</span>
           </label>`;
         })
@@ -166,8 +184,12 @@ async function scan(reveal) {
       return;
     }
     state.tabId = tab.id;
-    await inject(tab.id, ["lib/image-url.js", "content/extract.js"]);
-    const frames = await runCollect(tab.id, reveal);
+    state.pageUrl = tab.url || "";
+    await executeInPage(tab.id, { files: ["lib/image-url.js", "content/extract.js"] });
+    const frames = await executeInPage(tab.id, {
+      func: (mode) => globalThis.GAI.collectImages({ reveal: mode }),
+      args: [reveal]
+    });
     const merged = mergeFrames(frames.map((frame) => frame.result).filter(Boolean));
     state.title = merged.title || "images";
     state.images = merged.images;
@@ -185,6 +207,10 @@ async function scan(reveal) {
     } else {
       setStatus("Large images are selected. Turn on Small for icons and thumbnails.");
     }
+    const videoCount = merged.images.filter((image) => image.kind === "video").length;
+    if (videoCount) {
+      setStatus(`${els.status.textContent} ${videoCount} video${videoCount === 1 ? "" : "s"} will be packed into the same ZIP.`);
+    }
     render();
   } catch (error) {
     els.pageTitle.textContent = "Could not scan this page";
@@ -195,27 +221,11 @@ async function scan(reveal) {
   }
 }
 
-async function inject(tabId, files) {
+async function executeInPage(tabId, details) {
   try {
-    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files });
+    return await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, ...details });
   } catch (error) {
-    await chrome.scripting.executeScript({ target: { tabId }, files });
-  }
-}
-
-async function runCollect(tabId, reveal) {
-  try {
-    return await chrome.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      func: (mode) => globalThis.GAI.collectImages({ reveal: mode }),
-      args: [reveal]
-    });
-  } catch (error) {
-    return chrome.scripting.executeScript({
-      target: { tabId },
-      func: (mode) => globalThis.GAI.collectImages({ reveal: mode }),
-      args: [reveal]
-    });
+    return chrome.scripting.executeScript({ target: { tabId }, ...details });
   }
 }
 
@@ -236,12 +246,18 @@ function mergeFrames(results) {
         map.set(image.key, {
           ...prev,
           ...image,
+          poster: image.poster || prev?.poster || "",
+          label: image.label || prev?.label || "",
+          ext: image.ext || prev?.ext || "",
           width: Math.max(prev?.width || 0, image.width || 0),
           height: Math.max(prev?.height || 0, image.height || 0)
         });
       } else {
         prev.width = Math.max(prev.width || 0, image.width || 0);
         prev.height = Math.max(prev.height || 0, image.height || 0);
+        prev.poster = prev.poster || image.poster || "";
+        prev.label = prev.label || image.label || "";
+        prev.ext = prev.ext || image.ext || "";
       }
     }
   }
@@ -254,6 +270,7 @@ function stemsFor(images) {
   return images.map((image) => {
     const folder = {
       gallery: "product",
+      video: "videos",
       variation: "variations",
       description: "description",
       page: "page",
@@ -269,42 +286,108 @@ function zipFileName() {
 }
 
 async function downloadZip() {
-  const images = stemsFor(chosenImages());
-  if (!images.length || !state.tabId) return;
+  const chosen = stemsFor(chosenImages());
+  const images = chosen.filter((item) => item.kind !== "video");
+  const videos = chosen.filter((item) => item.kind === "video");
+  if (!chosen.length || !state.tabId) return;
   lock(true);
-  setStatus(`Fetching ${images.length} images… Keep this popup open.`);
+  setStatus(`Fetching ${chosen.length} file${chosen.length === 1 ? "" : "s"}… Keep this popup open.`);
   try {
-    await inject(state.tabId, ["lib/image-url.js", "lib/zip.js", "content/download.js"]);
-    const [response] = await chrome.scripting.executeScript({
-      target: { tabId: state.tabId },
-      func: (payload) => globalThis.GAI.downloadZip(payload),
-      args: [{
-        images: images.map((image) => ({ url: image.url, stem: image.stem })),
-        zipName: zipFileName(),
-        convertWebp: els.convertWebp.checked
-      }]
-    });
-    const result = response?.result;
-    if (!result) throw new Error("The page did not return a download.");
-    if (result.zip) {
-      await saveZip(result.zip, result.zipName || zipFileName());
+    let files = [];
+    let failedImages = [];
+    let imageError = "";
+    if (images.length) {
+      try {
+        await executeInPage(state.tabId, { files: ["content/download.js"] });
+        const [response] = await chrome.scripting.executeScript({
+          target: { tabId: state.tabId },
+          func: (payload) => globalThis.GAI.downloadZip(payload),
+          args: [{
+            images: images.map((image) => ({ url: image.url, stem: image.stem })),
+            convertWebp: els.convertWebp.checked
+          }]
+        });
+        const result = response?.result;
+        if (!result) throw new Error("The page did not return the images.");
+        files = (result.files || []).map((file) => ({ name: file.name, data: toBytes(file.data) }));
+        failedImages = result.failed || [];
+        if (failedImages.length) {
+          const failedUrls = new Set(failedImages.map((item) => item.url));
+          const fallback = images.filter((image) => failedUrls.has(image.url));
+          if (fallback.length) await saveSeparately(fallback, { quiet: true });
+        } else if (!files.length) {
+          await saveSeparately(images, { quiet: true });
+          failedImages = images;
+        }
+      } catch (error) {
+        imageError = error.message || String(error);
+      }
     }
-    if (result.failed?.length) {
-      const failedUrls = new Set(result.failed.map((item) => item.url));
-      const fallback = images.filter((image) => failedUrls.has(image.url));
-      if (fallback.length) await saveSeparately(fallback, { quiet: true });
-      setStatus(`Saved ${result.saved || 0} in the ZIP. ${result.failed.length} saved as separate files.`);
-    } else if (result.saved) {
-      setStatus(`Saved ${result.saved} images to Downloads / Get All Images.`);
-    } else {
-      setStatus("Could not read the image files from this page.");
-      await saveSeparately(images, { quiet: true });
-      setStatus("The site blocked the ZIP, so the original files were saved separately.");
+
+    const videoErrors = [];
+    for (let index = 0; index < videos.length; index += 1) {
+      const video = videos[index];
+      setStatus(`Fetching video ${index + 1} of ${videos.length}… Keep this popup open.`);
+      try {
+        files.push(await fetchVideoFile(video, state.pageUrl));
+      } catch (error) {
+        videoErrors.push(error.message || String(error));
+      }
     }
+
+    if (files.length) await saveZip(GAI.zipStore(files), zipFileName());
+    const packedImages = files.filter((file) => !String(file.name).startsWith("videos/")).length;
+    const packedVideos = videos.length - videoErrors.length;
+    const notes = [];
+    const packed = [];
+    if (packedImages) packed.push(`${packedImages} image${packedImages === 1 ? "" : "s"}`);
+    if (packedVideos) packed.push(`${packedVideos} video${packedVideos === 1 ? "" : "s"}`);
+    if (packed.length) notes.push(`Saved ${packed.join(" and ")} in one ZIP.`);
+    if (failedImages.length) notes.push(`${failedImages.length} image${failedImages.length === 1 ? "" : "s"} saved separately.`);
+    if (videoErrors.length) notes.push(`${videoErrors.length} video${videoErrors.length === 1 ? "" : "s"} could not be read.`);
+    if (imageError) notes.push(imageError);
+    setStatus(notes.join(" ") || "Nothing was saved.");
   } catch (error) {
     setStatus(error.message || String(error));
   } finally {
     lock(false);
+  }
+}
+
+function sniffVideo(buf, contentType) {
+  const type = String(contentType || "").toLowerCase();
+  if (buf.length > 12 && buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) {
+    const brand = String.fromCharCode(buf[8], buf[9], buf[10], buf[11]);
+    return brand === "qt  " ? "mov" : "mp4";
+  }
+  if (buf.length > 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return "webm";
+  if (type.includes("mp4")) return "mp4";
+  if (type.includes("webm")) return "webm";
+  if (type.includes("quicktime")) return "mov";
+  return "";
+}
+
+async function fetchVideoFile(video, pageUrl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120000);
+  try {
+    const response = await fetch(video.url, {
+      credentials: "omit",
+      signal: controller.signal,
+      referrer: pageUrl || undefined,
+      referrerPolicy: "strict-origin-when-cross-origin"
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = new Uint8Array(await response.arrayBuffer());
+    if (data.byteLength > 150 * 1024 * 1024) throw new Error("video is larger than 150 MB");
+    const ext = sniffVideo(data, response.headers.get("content-type"));
+    if (!ext) throw new Error("the link did not return a video file");
+    return { name: `${video.stem}.${ext}`, data };
+  } catch (error) {
+    const message = error && error.name === "AbortError" ? "timed out" : error.message || String(error);
+    throw new Error(message);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -340,7 +423,7 @@ async function saveSeparately(images, options) {
   }
   try {
     for (const image of named) {
-      const ext = els.convertWebp.checked ? "jpg" : "img";
+      const ext = image.kind === "video" ? image.ext || "mp4" : els.convertWebp.checked ? "jpg" : "img";
       await chrome.downloads.download({
         url: image.url,
         filename: `Get All Images/${GAI.safeFileName(state.title, "images")}/${image.stem}.${ext}`,

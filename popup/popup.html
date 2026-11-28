@@ -20,7 +20,10 @@
       <button id="select-all" type="button">Select all</button>
       <button id="select-none" type="button">Clear</button>
       <button id="rescan" type="button">Scan again</button>
-      <label class="check"><input id="show-small" type="checkbox" /> Small</label>
+      <span class="checks">
+        <label class="check"><input id="include-videos" type="checkbox" checked /> Videos</label>
+        <label class="check"><input id="show-small" type="checkbox" /> Small</label>
+      </span>
     </div>
 
     <main id="list"></main>
@@ -38,6 +41,7 @@
     </footer>
 
     <script src="../lib/image-url.js"></script>
+    <script src="../lib/zip.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

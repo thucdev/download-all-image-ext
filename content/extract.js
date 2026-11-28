@@ -1,6 +1,8 @@
 (function (root) {
   const GAI = (root.GAI = root.GAI || {});
-  const GROUP_ORDER = { gallery: 0, variation: 1000, description: 2000, page: 3000, other: 4000 };
+  const GROUP_ORDER = { gallery: 0, video: 500, variation: 1000, description: 2000, page: 3000, other: 4000 };
+  const DESCRIPTION_HEADING = /mô tả sản phẩm|chi tiết sản phẩm|product description|product details/i;
+  const REVIEWS_HEADING = /đánh giá sản phẩm|product ratings|customer reviews/i;
   const MAX_IMAGES = 200;
 
   function sleep(ms) {
@@ -143,7 +145,6 @@
     upsert(map, {
       key: canonical.key,
       url: canonical.url,
-      id: canonical.id,
       group: meta.group || "other",
       order: meta.order ?? GROUP_ORDER[meta.group || "other"] + (meta.index || 0),
       width: upgraded ? 0 : meta.width || 0,
@@ -175,12 +176,8 @@
   }
 
   function collectDom(map, isShopee) {
-    const descriptionHeading = isShopee
-      ? findHeading(/mô tả sản phẩm|chi tiết sản phẩm|product description|product details/i)
-      : null;
-    const reviewsHeading = isShopee
-      ? findHeading(/đánh giá sản phẩm|product ratings|customer reviews/i)
-      : null;
+    const descriptionHeading = isShopee ? findHeading(DESCRIPTION_HEADING) : null;
+    const reviewsHeading = isShopee ? findHeading(REVIEWS_HEADING) : null;
     let index = 0;
 
     eachRoot((root) => {
@@ -219,11 +216,10 @@
   function idsOf(value, bucket) {
     if (!value) return;
     if (typeof value === "string") {
-      const fromUrl = GAI.fileIdFromUrl(value) || GAI.normalizeFileId(value);
-      if (fromUrl) bucket.push(fromUrl);
-      const htmlIds = value.match(/\/file\/([^"'?\s@>]+)/gi) || [];
-      for (const hit of htmlIds) {
-        const id = GAI.fileIdFromUrl(hit);
+      const bare = GAI.normalizeFileId(value);
+      if (bare) bucket.push(bare);
+      for (const hit of value.matchAll(/\/file\/([a-z0-9][a-z0-9_-]*)/gi)) {
+        const id = GAI.normalizeFileId(hit[1]);
         if (id) bucket.push(id);
       }
       return;
@@ -276,10 +272,219 @@
       title: item.title || item.name || "",
       gallery: unique(gallery),
       variations: unique(variations),
-      description: unique(description)
+      description: unique(description),
+      videos: collectApiVideos(item)
     };
-    if (!parsed.gallery.length && !parsed.variations.length && !parsed.description.length) return null;
+    if (!parsed.gallery.length && !parsed.variations.length && !parsed.description.length && !parsed.videos.length) {
+      return null;
+    }
     return parsed;
+  }
+
+  function videoScore(format) {
+    const url = String(format.url || format.path || "");
+    if (!/^https?:/i.test(url) || /\.m3u8(\?|$)/i.test(url)) return -1;
+    const profile = String(format.profile || format.mime || format.defn || "");
+    if (/m3u8|hls|mpegurl/i.test(profile) && !/\.mp4(\?|$)/i.test(url)) return -1;
+    if (/ori|source|raw/i.test(String(format.defn || ""))) return 1000000000000 + (Number(format.size) || 0);
+    const named = Number(String(format.defn || "").replace(/\D/g, "")) || 0;
+    const width = Number(format.width) || named;
+    return width * 1000000 + Math.min(Number(format.size) || 0, 999999);
+  }
+
+  function absorbVideoFormats(value, formats, depth) {
+    if (!value || depth > 5) return;
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        try {
+          absorbVideoFormats(JSON.parse(trimmed), formats, depth + 1);
+        } catch (error) {
+          /* not JSON */
+        }
+      } else if (/^https?:/i.test(trimmed)) {
+        formats.push({ url: trimmed, width: 1 });
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((entry) => absorbVideoFormats(entry, formats, depth + 1));
+      return;
+    }
+    if (typeof value !== "object") return;
+    if (value.url || value.path) formats.push(value);
+    if (value.formats) absorbVideoFormats(value.formats, formats, depth + 1);
+    if (value.default_format) absorbVideoFormats(value.default_format, formats, depth + 1);
+    if (value.mms_data) absorbVideoFormats(value.mms_data, formats, depth + 1);
+  }
+
+  function bestVideoUrl(node) {
+    const formats = [];
+    absorbVideoFormats(node.formats, formats, 0);
+    absorbVideoFormats(node.default_format, formats, 0);
+    absorbVideoFormats(node.mms_data, formats, 0);
+    absorbVideoFormats(node.video_url, formats, 0);
+    if (!formats.length && /^https?:/i.test(String(node.url || ""))) formats.push(node);
+    let best = null;
+    let bestScore = -1;
+    for (const format of formats) {
+      const score = videoScore(format);
+      if (score > bestScore) {
+        bestScore = score;
+        best = format;
+      }
+    }
+    if (!best) return null;
+    return {
+      url: best.url || best.path,
+      width: Number(best.width) || Number(String(best.defn || "").replace(/\D/g, "")) || 0,
+      height: Number(best.height) || 0
+    };
+  }
+
+  function pushVideo(found, video) {
+    if (!video || !video.url || /\.m3u8(\?|$)/i.test(video.url)) return;
+    if (found.some((item) => item.url === video.url)) return;
+    found.push(video);
+  }
+
+  function collectApiVideos(item) {
+    const found = [];
+    const visit = (node) => {
+      if (!node) return;
+      if (Array.isArray(node)) {
+        node.forEach(visit);
+        return;
+      }
+      if (typeof node !== "object") return;
+      if (!(node.video_id || node.vid || node.mms_data || node.formats || node.default_format || node.video_url)) return;
+      const picked = bestVideoUrl(node);
+      if (!picked) return;
+      pushVideo(found, {
+        ...picked,
+        poster: node.thumb_url || node.cover || node.thumbnail || node.poster || "",
+        duration: node.duration || node.video_duration || 0
+      });
+    };
+    visit(item.video_info_list);
+    visit(item.video_info);
+    visit(item.product_video);
+    visit(item.product_images && item.product_images.video);
+    visit(item.product_images && item.product_images.videos);
+    const paragraphs = item.rich_text_description?.paragraph_list || [];
+    for (const paragraph of paragraphs) {
+      visit(paragraph?.video || paragraph?.video_info);
+      if (paragraph?.video_url) visit({ video_url: paragraph.video_url, duration: paragraph.duration });
+    }
+    if (typeof item.description === "string") {
+      for (const match of item.description.matchAll(/<(?:video|source)\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi)) {
+        if (/video|mp4|webm|m4v|\.mov/i.test(match[0])) pushVideo(found, { url: match[1], width: 0, height: 0, poster: "", duration: 0 });
+      }
+    }
+    return found;
+  }
+
+  function videoExt(url) {
+    const match = String(url || "").split("?")[0].match(/\.(mp4|webm|mov|m4v)$/i);
+    return match ? match[1].toLowerCase() : "mp4";
+  }
+
+  function videoDurationLabel(duration) {
+    let seconds = Number(duration) || 0;
+    if (!seconds) return "";
+    if (seconds > 1000) seconds = Math.round(seconds / 1000);
+    else seconds = Math.round(seconds);
+    if (!seconds) return "";
+    const minutes = Math.floor(seconds / 60);
+    const remain = seconds % 60;
+    return minutes ? `${minutes}:${String(remain).padStart(2, "0")}` : `${seconds}s`;
+  }
+
+  function resolvePoster(poster) {
+    if (!poster) return "";
+    if (/^https?:/i.test(poster)) return GAI.canonicalImageUrl(poster, location.href)?.url || poster;
+    const id = GAI.normalizeFileId(poster) || GAI.fileIdFromUrl(poster);
+    if (!id) return "";
+    const region = GAI.regionFromHost(location.hostname) || "vn";
+    return `https://down-${region}.img.susercontent.com/file/${id}`;
+  }
+
+  function addVideo(map, rawUrl, meta) {
+    let absolute;
+    try {
+      absolute = new URL(rawUrl, location.href);
+    } catch (error) {
+      return;
+    }
+    if (!/^https?:$/i.test(absolute.protocol) || /\.m3u8(\?|$)/i.test(absolute.pathname)) return;
+    const videoLike =
+      meta.force ||
+      /\.(mp4|webm|mov|m4v)$/i.test(absolute.pathname) ||
+      /vod\.|\/video/i.test(`${absolute.hostname}${absolute.pathname}`);
+    if (!videoLike) return;
+    const hostOk =
+      absolute.hostname === location.hostname || /susercontent\.com|shopee\./i.test(absolute.hostname);
+    if (!meta.force && !hostOk) return;
+    const key = `video:${absolute.href}`;
+    if (map.has(key)) return;
+    const width = meta.width || 0;
+    const height = meta.height || 0;
+    const shortSide = width && height ? Math.min(width, height) : width;
+    const durationLabel = videoDurationLabel(meta.duration);
+    const label = ["Video", shortSide ? `${shortSide}p` : "", durationLabel].filter(Boolean).join(" · ");
+    map.set(key, {
+      key,
+      url: absolute.href,
+      kind: "video",
+      group: "video",
+      order: GROUP_ORDER.video + map.size,
+      width,
+      height,
+      alt: meta.alt || "Video",
+      poster: resolvePoster(meta.poster || ""),
+      ext: videoExt(absolute.href),
+      label,
+      fromApi: Boolean(meta.fromApi)
+    });
+  }
+
+  function collectDomVideos(map) {
+    eachRoot((root) => {
+      const videos = root.querySelectorAll ? root.querySelectorAll("video") : [];
+      for (const video of videos) {
+        if (video.closest && video.closest("header, nav, footer")) continue;
+        const size = boxSize(video);
+        const sources = [
+          video.currentSrc,
+          video.getAttribute("src"),
+          video.getAttribute("data-src"),
+          video.getAttribute("data-video-src"),
+          video.getAttribute("data-url")
+        ];
+        for (const source of video.querySelectorAll("source")) {
+          sources.push(source.src || source.getAttribute("src"));
+        }
+        for (const src of sources) {
+          if (!src || String(src).startsWith("blob:")) continue;
+          addVideo(map, src, {
+            force: true,
+            poster: video.getAttribute("poster") || "",
+            width: size.width,
+            height: size.height,
+            alt: video.getAttribute("aria-label") || "Video"
+          });
+        }
+      }
+    });
+    try {
+      for (const entry of performance.getEntriesByType("resource")) {
+        if (!/\.(mp4|webm|mov|m4v)(\?|$)/i.test(entry.name) && entry.initiatorType !== "video") continue;
+        if (entry.encodedBodySize && entry.encodedBodySize < 100000) continue;
+        addVideo(map, entry.name, { force: false, width: 0, height: 0 });
+      }
+    } catch (error) {
+      /* performance entries are optional */
+    }
   }
 
   async function fetchPdp(ids) {
@@ -320,8 +525,7 @@
         addUrl(map, `${host}/file/${id}`, {
           group,
           order: GROUP_ORDER[group] + index,
-          fromApi: true,
-          index
+          fromApi: true
         });
       });
     }
@@ -338,7 +542,7 @@
         await sleep(180);
         if (next >= height - 4) break;
       }
-      const heading = findHeading(/mô tả sản phẩm|chi tiết sản phẩm|product description|product details/i);
+      const heading = findHeading(DESCRIPTION_HEADING);
       if (heading) heading.scrollIntoView({ block: "center" });
       await sleep(250);
       const buttons = document.querySelectorAll("button, [role='button']");
@@ -367,7 +571,7 @@
   async function collectImages(options) {
     const opts = options || {};
     const isTop = window === window.top;
-    const isShopee = Boolean(opts.forceShopee) || /shopee\./i.test(location.hostname);
+    const isShopee = /shopee\./i.test(location.hostname);
     const product = isShopee ? GAI.productIdsFromUrl(location.href) : null;
     let catalog = null;
     let revealed = false;
@@ -386,6 +590,7 @@
     }
 
     const map = new Map();
+    const videos = new Map();
     if (isTop && product) {
       const params = new URL(location.href).searchParams.get("image_ids") || "";
       params
@@ -396,13 +601,18 @@
           addUrl(map, `https://${location.hostname}/file/${id}`, {
             group: "gallery",
             order: index,
-            fromApi: false,
-            index
+            fromApi: false
           });
         });
     }
     collectDom(map, isShopee);
-    if (catalog) applyCatalog(map, catalog);
+    collectDomVideos(videos);
+    if (catalog) {
+      applyCatalog(map, catalog);
+      for (const video of catalog.videos || []) {
+        addVideo(videos, video.url, { ...video, fromApi: true, force: true });
+      }
+    }
 
     const images = [...map.values()]
       .filter(visibleEnough)
@@ -411,27 +621,35 @@
       .map((image) => ({
         key: image.key,
         url: image.url,
+        kind: "image",
         group: image.group,
         width: image.width || 0,
         height: image.height || 0,
-        alt: image.alt || "",
-        fromApi: Boolean(image.fromApi)
+        alt: image.alt || ""
       }));
+    for (const video of videos.values()) {
+      if (images.length >= MAX_IMAGES) break;
+      images.push({
+        key: video.key,
+        url: video.url,
+        kind: "video",
+        group: "video",
+        width: video.width || 0,
+        height: video.height || 0,
+        alt: video.alt || "Video",
+        poster: video.poster || "",
+        ext: video.ext || "mp4",
+        label: video.label || "Video"
+      });
+    }
+    images.sort((a, b) => (GROUP_ORDER[a.group] ?? 9000) - (GROUP_ORDER[b.group] ?? 9000) || a.url.localeCompare(b.url));
 
     return {
-      frameUrl: location.href,
       isTop,
       title: (catalog && catalog.title) || (isTop ? pageTitle() : ""),
       isShopee,
       source: catalog ? "product" : "page",
       revealed,
-      counts: catalog
-        ? {
-            gallery: catalog.gallery.length,
-            variation: catalog.variations.length,
-            description: catalog.description.length
-          }
-        : null,
       images
     };
   }

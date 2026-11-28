@@ -69,9 +69,7 @@
     if (!blob) throw new Error("could not convert to jpg");
     return {
       data: new Uint8Array(await blob.arrayBuffer()),
-      ext: "jpg",
-      width: canvas.width,
-      height: canvas.height
+      ext: "jpg"
     };
   }
 
@@ -98,8 +96,7 @@
           return { ok: true, name: `${image.stem}.${ext}`, data: buf };
         }
       }
-      const finalExt = ext === "jpeg" ? "jpg" : ext;
-      return { ok: true, name: `${image.stem}.${finalExt}`, data: buf };
+      return { ok: true, name: `${image.stem}.${ext}`, data: buf };
     } catch (error) {
       const message = error && error.name === "AbortError" ? "timed out" : error.message || String(error);
       return { ok: false, url: image.url, stem: image.stem, error: message };
@@ -124,17 +121,7 @@
       .filter((result) => !result.ok)
       .map((result) => ({ url: result.url, stem: result.stem, error: result.error }));
 
-    if (!files.length) {
-      return { ok: false, saved: 0, failed };
-    }
-
-    return {
-      ok: true,
-      saved: files.length,
-      failed,
-      zipName: payload.zipName || "images.zip",
-      zip: GAI.zipStore(files)
-    };
+    return { files, failed };
   }
 
   GAI.downloadZip = downloadZip;

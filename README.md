@@ -16,7 +16,7 @@ Chrome extension that collects the images on the current page and downloads them
 3. Leave **Product photos**, **Variations**, and **Description** checked. Uncheck anything you do not want.
 4. Click **Download ZIP**.
 
-The ZIP is saved under `Downloads/Get All Images/`. Photos that arrive as WebP or AVIF are converted to JPG so they can be uploaded to ad tools. PNG files stay PNG. Keep the popup open until the download finishes.
+The ZIP is saved under `Downloads/Get All Images/`. Photos that arrive as WebP or AVIF are converted to JPG so they can be uploaded to ad tools. PNG files stay PNG. Product videos are packed into that same ZIP, under `videos/`, so Chrome does not ask you to confirm each video. Keep the popup open until the download finishes.
 
 If the description section was still collapsed, click **Scan again**. That scrolls the page, expands "Xem thêm", then restores your scroll position.
 
