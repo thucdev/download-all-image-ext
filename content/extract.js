@@ -93,7 +93,13 @@
   }
 
   function junkUrl(url) {
-    return /pixel|tracking|analytics|favicon|sprite|blank\.(gif|png)|spacer|data:image\/svg|\.svg(\?|$)/i.test(url);
+    return /pixel|tracking|analytics|favicon|sprite|blank\.(gif|png)|spacer|data:image\/svg|\.svg(\?|$)|emoji\.php|\/rsrc\.php|\/images\/emoji|\/rsrc\/|safe_image\.php\?.*url=/i.test(url);
+  }
+
+  function hintedSize(url) {
+    const match = String(url).match(/[sp](\d{2,4})x(\d{2,4})/i);
+    if (!match) return 0;
+    return Math.max(Number(match[1]), Number(match[2]));
   }
 
   function upsert(map, image) {
@@ -142,13 +148,22 @@
         upgraded = true;
       }
     }
+    let width = upgraded ? 0 : meta.width || 0;
+    let height = upgraded ? 0 : meta.height || 0;
+    if (!upgraded) {
+      const hinted = hintedSize(canonical.url);
+      if (hinted > Math.max(width, height)) {
+        width = hinted;
+        height = hinted;
+      }
+    }
     upsert(map, {
       key: canonical.key,
       url: canonical.url,
       group: meta.group || "other",
       order: meta.order ?? GROUP_ORDER[meta.group || "other"] + (meta.index || 0),
-      width: upgraded ? 0 : meta.width || 0,
-      height: upgraded ? 0 : meta.height || 0,
+      width,
+      height,
       alt: meta.alt || "",
       fromApi: Boolean(meta.fromApi)
     });
@@ -211,6 +226,22 @@
         }
       }
     });
+
+    if (isShopee) return;
+    try {
+      for (const entry of performance.getEntriesByType("resource")) {
+        const photo = /\.(png|jpe?g|webp|gif|avif)(\?|$)/i.test(entry.name) || /scontent[^/]*\.fbcdn\.net/i.test(entry.name);
+        if (!photo || junkUrl(entry.name)) continue;
+        const hinted = hintedSize(entry.name);
+        const bytes = entry.encodedBodySize || 0;
+        if (hinted > 0 && hinted < 120) continue;
+        if (hinted < 120 && bytes > 0 && bytes < 20000) continue;
+        if (!hinted && !bytes && !/\.(png|jpe?g|webp)(\?|$)/i.test(entry.name)) continue;
+        addUrl(map, entry.name, { group: "page", index: index++, width: 0, height: 0 });
+      }
+    } catch (error) {
+      /* performance entries are optional */
+    }
   }
 
   function idsOf(value, bucket) {
@@ -420,11 +451,11 @@
     const videoLike =
       meta.force ||
       /\.(mp4|webm|mov|m4v)$/i.test(absolute.pathname) ||
-      /vod\.|\/video/i.test(`${absolute.hostname}${absolute.pathname}`);
-    if (!videoLike) return;
-    const hostOk =
-      absolute.hostname === location.hostname || /susercontent\.com|shopee\./i.test(absolute.hostname);
-    if (!meta.force && !hostOk) return;
+      /(^|\.)video\.|vod\.|fbcdn\.net\/v\/|\/video/i.test(`${absolute.hostname}${absolute.pathname}`);
+    if (!videoLike || /\.(m4s|mpd)(\?|$)/i.test(absolute.pathname)) return;
+    if (/doubleclick|googlesyndication|google-analytics|scorecardresearch|adservice|taboola|outbrain/i.test(absolute.hostname)) {
+      return;
+    }
     const key = `video:${absolute.href}`;
     if (map.has(key)) return;
     const width = meta.width || 0;
@@ -448,10 +479,64 @@
     });
   }
 
-  function collectDomVideos(map) {
+  function decodeEmbeddedUrl(raw) {
+    try {
+      return JSON.parse(`"${raw}"`);
+    } catch (error) {
+      return String(raw).replace(/\\\//g, "/").replace(/\\u0026/gi, "&").replace(/&amp;/g, "&");
+    }
+  }
+
+  function embeddedVideoUrls(text) {
+    const pull = (pattern) => {
+      const found = [];
+      const re = new RegExp(pattern, "g");
+      let match;
+      while ((match = re.exec(text))) found.push(decodeEmbeddedUrl(match[1]));
+      return found;
+    };
+    const hd = pull('"(?:browser_native_hd_url|playable_url_quality_hd)"\\s*:\\s*"([^"]+)"');
+    const sd = pull('"(?:browser_native_sd_url|playable_url)"\\s*:\\s*"([^"]+)"');
+    return hd.length ? hd : sd;
+  }
+
+  function collectPageMedia(map, videos) {
+    for (const meta of document.querySelectorAll('meta[property="og:image"], meta[property="og:image:url"], meta[name="twitter:image"], meta[property="og:video"], meta[property="og:video:url"]')) {
+      const content = meta.getAttribute("content");
+      if (!content) continue;
+      if (/video/i.test(meta.getAttribute("property") || "")) {
+        if (/\.(mp4|webm|mov|m4v)(\?|$)/i.test(content) || /fbcdn\.net/i.test(content)) addVideo(videos, content, { force: true });
+      } else addUrl(map, content, { group: "page", index: 0, width: 0, height: 0 });
+    }
+
+    let scanned = 0;
+    for (const script of document.scripts) {
+      const text = script.textContent || "";
+      if (text.length < 40 || text.length > 5000000 || !/playable_url|browser_native_|fbcdn\.net/i.test(text)) continue;
+      scanned += 1;
+      if (scanned > 40) break;
+      for (const url of embeddedVideoUrls(text)) addVideo(videos, url, { force: true });
+    }
+
+    const nodes = document.querySelectorAll("div, a, span");
+    let checked = 0;
+    for (const el of nodes) {
+      if (checked >= 250) break;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 80 || rect.height < 80) continue;
+      checked += 1;
+      const bg = getComputedStyle(el).backgroundImage;
+      if (!bg || bg === "none") continue;
+      for (const match of bg.matchAll(/url\((['"]?)(.*?)\1\)/gi)) {
+        addUrl(map, match[2], { group: "page", index: checked, width: Math.round(rect.width), height: Math.round(rect.height) });
+      }
+    }
+  }
+
+  function collectDomVideos(videos) {
     eachRoot((root) => {
-      const videos = root.querySelectorAll ? root.querySelectorAll("video") : [];
-      for (const video of videos) {
+      const nodes = root.querySelectorAll ? root.querySelectorAll("video") : [];
+      for (const video of nodes) {
         if (video.closest && video.closest("header, nav, footer")) continue;
         const size = boxSize(video);
         const sources = [
@@ -466,7 +551,7 @@
         }
         for (const src of sources) {
           if (!src || String(src).startsWith("blob:")) continue;
-          addVideo(map, src, {
+          addVideo(videos, src, {
             force: true,
             poster: video.getAttribute("poster") || "",
             width: size.width,
@@ -480,7 +565,7 @@
       for (const entry of performance.getEntriesByType("resource")) {
         if (!/\.(mp4|webm|mov|m4v)(\?|$)/i.test(entry.name) && entry.initiatorType !== "video") continue;
         if (entry.encodedBodySize && entry.encodedBodySize < 100000) continue;
-        addVideo(map, entry.name, { force: false, width: 0, height: 0 });
+        addVideo(videos, entry.name, { force: false, width: 0, height: 0 });
       }
     } catch (error) {
       /* performance entries are optional */
@@ -531,11 +616,12 @@
     }
   }
 
-  async function revealPage() {
+  async function revealPage(maxSteps) {
     const start = window.scrollY;
     const step = Math.max(Math.round(window.innerHeight * 0.85), 320);
+    const limit = maxSteps || 15;
     try {
-      for (let i = 0; i < 15; i += 1) {
+      for (let i = 0; i < limit; i += 1) {
         const height = Math.min(document.documentElement.scrollHeight || 0, 30000);
         const next = Math.min(start + step * (i + 1), height);
         window.scrollTo(0, next);
@@ -580,11 +666,10 @@
 
     const needsReveal =
       isTop &&
-      isShopee &&
       opts.reveal !== "off" &&
-      (opts.reveal === "force" || !catalog || catalog.description.length === 0);
+      (opts.reveal === "force" || !isShopee || !catalog || catalog.description.length === 0);
     if (needsReveal) {
-      await revealPage();
+      await revealPage(isShopee ? 15 : 8);
       revealed = true;
       if (!catalog && product) catalog = await fetchPdp(product);
     }
@@ -607,6 +692,7 @@
     }
     collectDom(map, isShopee);
     collectDomVideos(videos);
+    if (isTop && !isShopee) collectPageMedia(map, videos);
     if (catalog) {
       applyCatalog(map, catalog);
       for (const video of catalog.videos || []) {
@@ -656,4 +742,5 @@
 
   GAI.collectImages = collectImages;
   GAI.parsePdpPayload = parsePdpPayload;
+  GAI.embeddedVideoUrls = embeddedVideoUrls;
 })(typeof globalThis !== "undefined" ? globalThis : this);

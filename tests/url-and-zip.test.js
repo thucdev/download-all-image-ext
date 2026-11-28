@@ -108,6 +108,11 @@ assert.equal(parsed.videos[0].width, 720);
 assert.equal(parsed.videos[0].poster, "vn-11134207-81ztc-vvvvvvvvvvvvvv");
 assert.equal(parsed.videos[0].duration, 15000);
 
+const embedded = GAI.embeddedVideoUrls(
+  '{"browser_native_hd_url":"https:\\/\\/video.xx.fbcdn.net\\/v\\/t42\\/clip.mp4?x=1\\u0026y=2","browser_native_sd_url":"https:\\/\\/video.xx.fbcdn.net\\/v\\/t42\\/clip-sd.mp4"}'
+);
+assert.equal(embedded.join("\n"), "https://video.xx.fbcdn.net/v/t42/clip.mp4?x=1&y=2");
+
 const png = Uint8Array.from([
   137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
   8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 255,

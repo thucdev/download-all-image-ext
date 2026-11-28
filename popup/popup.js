@@ -73,7 +73,7 @@ function isSmall(image) {
   if (image.kind === "video") return false;
   if (image.group === "gallery" || image.group === "variation" || image.group === "description") return false;
   const maxSide = Math.max(image.width || 0, image.height || 0);
-  return maxSide > 0 && maxSide < 160;
+  return maxSide > 0 && maxSide < 100;
 }
 
 function visibleImages() {
@@ -93,7 +93,7 @@ function defaultOn(image) {
   if (image.kind === "video") return true;
   if (image.group === "gallery" || image.group === "variation" || image.group === "description") return true;
   const maxSide = Math.max(image.width || 0, image.height || 0);
-  return image.group === "page" && maxSide >= 160;
+  return image.group === "page" && (maxSide === 0 || maxSide >= 100);
 }
 
 function esc(value) {
@@ -200,8 +200,8 @@ async function scan(reveal) {
     els.footer.classList.remove("hidden");
     if (merged.source === "product") {
       setStatus("Full-size product, variation, and description photos.");
-    } else if (merged.revealed) {
-      setStatus("Collected from the page. Scan again if the description was still loading.");
+    } else if (merged.revealed && !merged.isShopee) {
+      setStatus("Collected photos and videos on this page, including media that loads while scrolling.");
     } else if (merged.isShopee) {
       setStatus("Collected from the page. Scan again to scroll the description into view.");
     } else {
@@ -314,10 +314,27 @@ async function downloadZip() {
         if (failedImages.length) {
           const failedUrls = new Set(failedImages.map((item) => item.url));
           const fallback = images.filter((image) => failedUrls.has(image.url));
-          if (fallback.length) await saveSeparately(fallback, { quiet: true });
+          const stillFailed = [];
+          for (const image of fallback) {
+            try {
+              files.push(await fetchRemoteImage(image, state.pageUrl));
+            } catch (error) {
+              stillFailed.push(image);
+            }
+          }
+          if (stillFailed.length) await saveSeparately(stillFailed, { quiet: true });
+          failedImages = stillFailed;
         } else if (!files.length) {
-          await saveSeparately(images, { quiet: true });
-          failedImages = images;
+          const stillFailed = [];
+          for (const image of images) {
+            try {
+              files.push(await fetchRemoteImage(image, state.pageUrl));
+            } catch (error) {
+              stillFailed.push(image);
+            }
+          }
+          if (stillFailed.length) await saveSeparately(stillFailed, { quiet: true });
+          failedImages = stillFailed;
         }
       } catch (error) {
         imageError = error.message || String(error);
@@ -367,28 +384,56 @@ function sniffVideo(buf, contentType) {
   return "";
 }
 
-async function fetchVideoFile(video, pageUrl) {
+async function fetchRemoteBytes(url, pageUrl, timeout) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 120000);
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    const response = await fetch(video.url, {
+    const response = await fetch(url, {
       credentials: "omit",
       signal: controller.signal,
       referrer: pageUrl || undefined,
       referrerPolicy: "strict-origin-when-cross-origin"
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = new Uint8Array(await response.arrayBuffer());
-    if (data.byteLength > 150 * 1024 * 1024) throw new Error("video is larger than 150 MB");
-    const ext = sniffVideo(data, response.headers.get("content-type"));
-    if (!ext) throw new Error("the link did not return a video file");
-    return { name: `${video.stem}.${ext}`, data };
+    return {
+      data: new Uint8Array(await response.arrayBuffer()),
+      type: response.headers.get("content-type") || ""
+    };
   } catch (error) {
     const message = error && error.name === "AbortError" ? "timed out" : error.message || String(error);
     throw new Error(message);
   } finally {
     clearTimeout(timer);
   }
+}
+
+function sniffImage(buf, contentType) {
+  const type = String(contentType || "").toLowerCase();
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "jpg";
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return "png";
+  if (buf.length >= 6 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return "gif";
+  if (buf.length >= 12 && buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46) return "webp";
+  if (type.includes("jpeg")) return "jpg";
+  if (type.includes("png")) return "png";
+  if (type.includes("webp")) return "webp";
+  if (type.includes("gif")) return "gif";
+  return "";
+}
+
+async function fetchRemoteImage(image, pageUrl) {
+  const { data, type } = await fetchRemoteBytes(image.url, pageUrl, 25000);
+  if (data.byteLength > 15 * 1024 * 1024) throw new Error("image is larger than 15 MB");
+  const ext = sniffImage(data, type);
+  if (!ext) throw new Error("the link did not return an image");
+  return { name: `${image.stem}.${ext}`, data };
+}
+
+async function fetchVideoFile(video, pageUrl) {
+  const { data, type } = await fetchRemoteBytes(video.url, pageUrl, 120000);
+  if (data.byteLength > 150 * 1024 * 1024) throw new Error("video is larger than 150 MB");
+  const ext = sniffVideo(data, type);
+  if (!ext) throw new Error("the link did not return a video file");
+  return { name: `${video.stem}.${ext}`, data };
 }
 
 async function saveZip(bytes, filename) {
