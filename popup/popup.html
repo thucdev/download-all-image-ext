@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Get All Images</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <div class="title-row">
+        <h1>Get All Images</h1>
+        <span id="count" class="count"></span>
+      </div>
+      <p id="page-title" class="page-title">Scanning this page…</p>
+      <p id="status" class="status"></p>
+    </header>
+
+    <div id="toolbar" class="toolbar hidden">
+      <button id="select-all" type="button">Select all</button>
+      <button id="select-none" type="button">Clear</button>
+      <button id="rescan" type="button">Scan again</button>
+      <label class="check"><input id="show-small" type="checkbox" /> Small</label>
+    </div>
+
+    <main id="list"></main>
+
+    <footer id="footer" class="hidden">
+      <label class="check convert">
+        <input id="convert-webp" type="checkbox" checked />
+        Save photos as JPG for ad upload
+      </label>
+      <button id="download-zip" class="primary" type="button">Download ZIP</button>
+      <div class="row">
+        <button id="download-files" type="button">Save separately</button>
+        <button id="copy-links" type="button">Copy links</button>
+      </div>
+    </footer>
+
+    <script src="../lib/image-url.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
